@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Provenance Guard</title>
+<style>
+  :root { --bg:#0f1115; --card:#191c23; --line:#2a2f3a; --txt:#e8eaed; --mut:#9aa3b2; --acc:#6ea8fe; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;
+         background:var(--bg); color:var(--txt); line-height:1.5; }
+  .wrap { max-width:760px; margin:0 auto; padding:32px 20px 80px; }
+  h1 { font-size:26px; margin:0 0 4px; }
+  .sub { color:var(--mut); margin:0 0 28px; font-size:14px; }
+  label { display:block; font-size:13px; color:var(--mut); margin:0 0 6px; }
+  textarea, input { width:100%; background:var(--card); color:var(--txt); border:1px solid var(--line);
+                    border-radius:10px; padding:12px 14px; font:inherit; font-size:15px; }
+  textarea { min-height:150px; resize:vertical; }
+  .row { display:flex; gap:12px; align-items:flex-end; margin-top:14px; }
+  .row > div:first-child { flex:1; }
+  button { background:var(--acc); color:#08102a; border:0; border-radius:10px; padding:12px 20px;
+           font:inherit; font-weight:600; cursor:pointer; white-space:nowrap; }
+  button:disabled { opacity:.5; cursor:default; }
+  button.ghost { background:transparent; color:var(--acc); border:1px solid var(--line); }
+  .card { margin-top:24px; border-radius:14px; padding:20px 22px; border:1px solid var(--line);
+          background:var(--card); display:none; }
+  .card.show { display:block; }
+  .headline { font-size:20px; font-weight:700; margin:0 0 8px; }
+  .body { color:#d4d8e0; margin:0 0 16px; }
+  .ai     { border-left:5px solid #ff6b6b; }
+  .human  { border-left:5px solid #51cf66; }
+  .uncertain { border-left:5px solid #ffd43b; }
+  .meter { height:10px; background:#0c0e12; border-radius:6px; overflow:hidden; margin:6px 0 4px; }
+  .meter > i { display:block; height:100%; background:var(--acc); }
+  .meta { font-size:13px; color:var(--mut); }
+  .sig { font-size:13px; color:var(--mut); margin-top:14px; border-top:1px dashed var(--line); padding-top:12px; }
+  .sig b { color:var(--txt); }
+  .appeal { margin-top:16px; display:none; }
+  .appeal.show { display:block; }
+  .ok { color:#51cf66; font-size:14px; margin-top:10px; }
+  .err { color:#ff6b6b; font-size:14px; margin-top:10px; }
+  a { color:var(--acc); }
+  code { background:#0c0e12; padding:1px 5px; border-radius:5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🛡️ Provenance Guard</h1>
+  <p class="sub">Paste a piece of writing. We estimate whether a human or an AI wrote it —
+     and we'd rather say "not sure" than wrongly accuse a real writer.</p>
+
+  <label for="text">Content</label>
+  <textarea id="text" placeholder="Paste a poem, story excerpt, or blog post…"></textarea>
+
+  <div class="row">
+    <div>
+      <label for="creator">Creator ID</label>
+      <input id="creator" value="me">
+    </div>
+    <button id="check">Check authorship</button>
+  </div>
+
+  <div id="card" class="card">
+    <div id="headline" class="headline"></div>
+    <div id="body" class="body"></div>
+    <div class="meter"><i id="bar"></i></div>
+    <div id="meta" class="meta"></div>
+    <div id="sig" class="sig"></div>
+
+    <div id="appealBox" class="appeal">
+      <label for="reason">Disagree? Tell a human reviewer why:</label>
+      <textarea id="reason" placeholder="e.g. I wrote this myself; I'm a non-native speaker and write formally."></textarea>
+      <div style="margin-top:10px;">
+        <button id="appeal" class="ghost">Appeal this result</button>
+      </div>
+      <div id="appealMsg"></div>
+    </div>
+  </div>
+
+  <p class="sub" style="margin-top:28px;">
+    View the raw <a href="/log" target="_blank">audit log</a> ·
+    <a href="/reviews" target="_blank">reviewer queue</a>
+  </p>
+</div>
+
+<script>
+let lastId = null;
+const $ = id => document.getElementById(id);
+
+$("check").onclick = async () => {
+  const text = $("text").value.trim();
+  const creator_id = $("creator").value.trim() || "anon";
+  if (!text) { alert("Paste some text first."); return; }
+  $("check").disabled = true; $("check").textContent = "Analyzing…";
+  try {
+    const res = await fetch("/submit", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({ text, creator_id })
+    });
+    const d = await res.json();
+    if (!res.ok) { showError(d.message || "Request failed (" + res.status + ")"); return; }
+    render(d);
+  } catch (e) { showError(String(e)); }
+  finally { $("check").disabled = false; $("check").textContent = "Check authorship"; }
+};
+
+function showError(msg){
+  const c = $("card"); c.className = "card show uncertain";
+  $("headline").textContent = "Something went wrong";
+  $("body").textContent = msg; $("meta").textContent = "";
+  $("sig").textContent = ""; $("appealBox").className = "appeal";
+}
+
+function render(d){
+  lastId = d.content_id;
+  const variant = d.label.variant;
+  const cls = variant === "high_confidence_ai" ? "ai"
+            : variant === "high_confidence_human" ? "human" : "uncertain";
+  $("card").className = "card show " + cls;
+  $("headline").textContent = d.label.headline;
+  $("body").textContent = d.label.body;
+  const pct = Math.round(d.confidence * 100);
+  $("bar").style.width = pct + "%";
+  $("meta").innerHTML = "Verdict: <code>" + d.attribution + "</code> · confidence " + pct
+      + "% (" + d.confidence_band + ") · P(AI)=" + d.ai_likelihood;
+  const llm = d.signals.llm, sty = d.signals.stylometry;
+  $("sig").innerHTML =
+      "<b>Signal 1 · LLM (" + llm.mode + "):</b> score " + llm.score + " — " + llm.reasoning +
+      "<br><b>Signal 2 · Stylometry:</b> score " + sty.score +
+      " — burstiness " + sty.metrics.burstiness_cv +
+      ", type-token " + sty.metrics.type_token_ratio +
+      ", distinct punctuation " + sty.metrics.distinct_punctuation;
+  $("appealBox").className = "appeal show";
+  $("appealMsg").textContent = "";
+  $("reason").value = "";
+}
+
+$("appeal").onclick = async () => {
+  const creator_reasoning = $("reason").value.trim();
+  if (!lastId) return;
+  if (!creator_reasoning) { alert("Add a sentence of reasoning for the reviewer."); return; }
+  $("appeal").disabled = true;
+  try {
+    const res = await fetch("/appeal", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({ content_id: lastId, creator_reasoning })
+    });
+    const d = await res.json();
+    const el = $("appealMsg");
+    if (res.ok) { el.className = "ok"; el.textContent = "✓ " + d.message + " (status: " + d.status + ")"; }
+    else { el.className = "err"; el.textContent = d.message || "Appeal failed."; }
+  } catch (e) { $("appealMsg").className = "err"; $("appealMsg").textContent = String(e); }
+  finally { $("appeal").disabled = false; }
+};
+</script>
+</body>
+</html>
